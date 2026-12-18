@@ -1,8 +1,15 @@
-//! The strict fail-closed environment contract — 11 variables (max 12).
+//! The strict fail-closed environment contract — 12 variables (the ceiling).
 //!
 //! Bootstrap rule: every required variable must be present **and** valid;
 //! anything else aborts the process with a complete list of problems (exit 2).
 //! Secrets never enter `Debug` output — the [`Config`] `Debug` impl redacts them.
+//!
+//! Step-2 ledger: `0X_ORDER_TTL_SECS` became the product constant
+//! [`ORDER_TTL_SECS`] and `0X_CORS_ORIGIN` became a dev-mode hardcode, freeing
+//! exactly enough headroom for the three chain variables of the autonomous
+//! engine (`0X_RPC_URL_PRIMARY`, `0X_RPC_URL_FALLBACK`,
+//! `0X_CONFIRMATION_DEPTH` — parsed by [`crate::rpc::RpcConfig`], used by the
+//! worker binary only). The union in `.env.example` stays at 12.
 
 use std::fmt;
 use store_money::evm;
@@ -69,6 +76,15 @@ impl fmt::Display for BootError {
 
 impl std::error::Error for BootError {}
 
+/// Payment window — product constant since Step 2 (30 minutes). Was the
+/// `0X_ORDER_TTL_SECS` environment variable in Step 1; folded to free an env
+/// slot for the chain contract while keeping the Step-1 default.
+pub const ORDER_TTL_SECS: i64 = 1_800;
+
+/// Dev-mode CORS origin — hardcoded since Step 2 (was `0X_CORS_ORIGIN`).
+/// Active only when `0X_ENV=dev`; production is same-origin by deployment.
+pub const DEV_CORS_ORIGIN: &str = "http://localhost:3000";
+
 /// The validated server configuration.
 #[derive(Clone)]
 pub struct Config {
@@ -82,12 +98,8 @@ pub struct Config {
     pub admin_key: String,
     /// The store's USDT deposit address (EIP-55 validated at boot).
     pub deposit_address: String,
-    /// Payment window in seconds (`60..=86_400`).
-    pub order_ttl_secs: i64,
     /// Cloudflare R2 credentials for presigned delivery.
     pub r2: R2Config,
-    /// Optional CORS origin for `apps/web` — `None` disables CORS headers.
-    pub cors_origin: Option<String>,
 }
 
 impl fmt::Debug for Config {
@@ -99,12 +111,11 @@ impl fmt::Debug for Config {
             .field("database_url", &self.database_url)
             .field("admin_key", &"<redacted>")
             .field("deposit_address", &self.deposit_address)
-            .field("order_ttl_secs", &self.order_ttl_secs)
+            .field("order_ttl_secs", &ORDER_TTL_SECS)
             .field("r2.account_id", &self.r2.account_id)
             .field("r2.bucket", &self.r2.bucket)
             .field("r2.access_key_id", &self.r2.access_key_id)
             .field("r2.secret_access_key", &"<redacted>")
-            .field("cors_origin", &self.cors_origin)
             .finish()
     }
 }
@@ -132,30 +143,15 @@ impl Config {
         let database_url = required(&mut missing, "0X_DATABASE_URL");
         let admin_key = required(&mut missing, "0X_ADMIN_KEY");
         let deposit_address = required(&mut missing, "0X_DEPOSIT_ADDRESS");
-        let order_ttl_s = required(&mut missing, "0X_ORDER_TTL_SECS");
         let account_id = required(&mut missing, "0X_R2_ACCOUNT_ID");
         let bucket = required(&mut missing, "0X_R2_BUCKET");
         let access_key_id = required(&mut missing, "0X_R2_ACCESS_KEY_ID");
         let secret_access_key = required(&mut missing, "0X_R2_SECRET_ACCESS_KEY");
-        let cors_raw = std::env::var("0X_CORS_ORIGIN")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
         if !missing.is_empty() {
             return Err(BootError::MissingVars(missing));
         }
 
         let env = env_s.parse::<Env>()?;
-        let order_ttl_secs: i64 = order_ttl_s
-            .trim()
-            .parse()
-            .map_err(|_| BootError::Invalid("0X_ORDER_TTL_SECS", "must be an integer".into()))?;
-        if !(60..=86_400).contains(&order_ttl_secs) {
-            return Err(BootError::Invalid(
-                "0X_ORDER_TTL_SECS",
-                "must be 60..=86_400 seconds".into(),
-            ));
-        }
         if admin_key.trim().len() < 16 {
             return Err(BootError::Invalid(
                 "0X_ADMIN_KEY",
@@ -164,14 +160,6 @@ impl Config {
         }
         evm::validate_eip55(deposit_address.trim())
             .map_err(|e| BootError::Invalid("0X_DEPOSIT_ADDRESS", e.to_string()))?;
-        if let Some(origin) = &cors_raw {
-            if !origin.starts_with("http://") && !origin.starts_with("https://") {
-                return Err(BootError::Invalid(
-                    "0X_CORS_ORIGIN",
-                    "must be an http(s) origin".into(),
-                ));
-            }
-        }
 
         Ok(Self {
             env,
@@ -179,14 +167,12 @@ impl Config {
             database_url,
             admin_key,
             deposit_address: deposit_address.trim().to_owned(),
-            order_ttl_secs,
             r2: R2Config {
                 account_id,
                 bucket,
                 access_key_id,
                 secret_access_key,
             },
-            cors_origin: cors_raw,
         })
     }
 }
@@ -220,17 +206,18 @@ mod tests {
             database_url: "sqlite:data/0x.db".to_owned(),
             admin_key: "super-secret-admin-key".to_owned(),
             deposit_address: "0xd1220a0cf47c7b9be7a2e6ba89f429762e7b9adb".to_owned(),
-            order_ttl_secs: 1_800,
             r2: R2Config {
                 account_id: "acc".to_owned(),
                 bucket: "b".to_owned(),
                 access_key_id: "ak".to_owned(),
                 secret_access_key: "super-secret-r2-key".to_owned(),
             },
-            cors_origin: None,
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("super-secret"), "secrets must be redacted: {dbg}");
         assert!(dbg.contains("<redacted>"));
+        // The Step-2 constants are part of the public contract.
+        assert_eq!(ORDER_TTL_SECS, 1_800);
+        assert_eq!(DEV_CORS_ORIGIN, "http://localhost:3000");
     }
 }

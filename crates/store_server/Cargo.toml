@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "0x API + worker — Axum 0.8 router (guest checkout, settle, presigned delivery) and the outbox drainer"
+description = "0x API + worker — Axum 0.8 router (guest checkout, settle, presigned delivery) and the autonomous Zero-HITL settlement engine (Base scanner, 6-state machine, double-spend guard)"
 
 [dependencies]
 store_money = { workspace = true }
@@ -17,6 +17,11 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 getrandom = "0.3"
 hex = "0.4"
+# Step-2 chain listener transport — the ONLY new dependency family in Step 2.
+# default-features = false kills native-tls (no OpenSSL); rustls-tls is the
+# pure-Rust stack. No web3/ethers/alloy crates exist anywhere in the tree:
+# JSON-RPC payloads and ERC-20 logs are decoded natively (store_money::evm).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]
 # Router::oneshot — in-process HTTP for the e2e seal test (no network, no reqwest).

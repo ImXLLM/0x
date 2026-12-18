@@ -26,7 +26,7 @@ use store_money::micro::{
 use store_money::evm;
 use store_storage::MAX_PRESIGN_EXPIRY_SECS;
 
-use crate::config::Env;
+use crate::config::{Env, ORDER_TTL_SECS};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::util;
@@ -47,6 +47,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         cors_middleware,
     ));
     app.with_state(state)
+}
+
+/// The dev-mode CORS origin — `None` in prod (same-origin by deployment).
+fn dev_cors_origin(env: Env) -> Option<&'static str> {
+    (env == Env::Dev).then_some(crate::config::DEV_CORS_ORIGIN)
 }
 
 // ── health ──────────────────────────────────────────────────────────────────
@@ -144,7 +149,7 @@ async fn create_order(
             format!("entropy source unavailable: {e}"),
         )
     })?;
-    let expires_at = now.saturating_add(state.cfg.order_ttl_secs);
+    let expires_at = now.saturating_add(ORDER_TTL_SECS);
 
     state
         .db
@@ -176,7 +181,7 @@ async fn create_order(
 pub struct OrderStatusResponse {
     /// Order UUID.
     pub order_id: String,
-    /// `PENDING` | `SETTLED` | `EXPIRED`.
+    /// `PENDING` | `DETECTED` | `CONFIRMING` | `SETTLED` | `DISPATCHED` | `EXPIRED`.
     pub status: String,
     /// Expected floating-cent amount (micro-USDT).
     pub expected_amount: i64,
@@ -232,7 +237,7 @@ async fn get_order(
     if !util::ct_eq(&session, &order.session_token) {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "no such order"));
     }
-    let download_url = if order.status == "SETTLED" {
+    let download_url = if matches!(order.status.as_str(), "SETTLED" | "DISPATCHED") {
         let product = state
             .db
             .find_product_by_id(&order.product_id)
@@ -516,14 +521,16 @@ fn draw_random_u32() -> Result<u32, getrandom::Error> {
     Ok(u32::from_le_bytes(buf))
 }
 
-/// Minimal CORS middleware — only active when `0X_CORS_ORIGIN` is configured.
-/// No `tower-http` dependency: three headers and a preflight short-circuit.
+/// Minimal CORS middleware — active only in `dev` with the hardcoded
+/// localhost origin (Step-2 refactor: the `0X_CORS_ORIGIN` variable folded
+/// into [`crate::config::DEV_CORS_ORIGIN`]). No `tower-http` dependency:
+/// three headers and a preflight short-circuit.
 async fn cors_middleware(
     State(state): State<Arc<AppState>>,
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let Some(origin) = state.cfg.cors_origin.clone() else {
+    let Some(origin) = dev_cors_origin(state.cfg.env) else {
         return next.run(req).await;
     };
     let mut resp = if req.method() == axum::http::Method::OPTIONS {
@@ -535,7 +542,7 @@ async fn cors_middleware(
         next.run(req).await
     };
     let headers = resp.headers_mut();
-    if let Ok(v) = axum::http::HeaderValue::from_str(&origin) {
+    if let Ok(v) = axum::http::HeaderValue::from_str(origin) {
         headers.insert("access-control-allow-origin", v);
     }
     headers.insert(

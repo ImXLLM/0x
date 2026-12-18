@@ -30,14 +30,12 @@ async fn boot(env: Env) -> (Router, Arc<AppState>) {
         database_url: format!("sqlite://{}/0x.db", dir.display()),
         admin_key: ADMIN_KEY.to_owned(),
         deposit_address: DEPOSIT.to_owned(),
-        order_ttl_secs: 1_800,
         r2: R2Config {
             account_id: "e2eaccountid".to_owned(),
             bucket: "0x-e2e-bucket".to_owned(),
             access_key_id: "AKIDE2EACCESSKEY".to_owned(),
             secret_access_key: "e2e-secret-access-key-0123456789abcdef".to_owned(),
         },
-        cors_origin: None,
     };
     let state = AppState::connect(cfg).await.unwrap();
     let app = build_router(state.clone());
