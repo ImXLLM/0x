@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/store_money",
+    "crates/store_db",
+    "crates/store_storage",
+    "crates/store_server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+store_money = { path = "crates/store_money" }
+store_db = { path = "crates/store_db" }
+store_storage = { path = "crates/store_storage" }
+
+# Step 1 "Steel Core" compiler profile — the Layer-0 quality mandates:
+# thin LTO, single codegen unit, panic abort, stripped symbols, overflow checks ON.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = true

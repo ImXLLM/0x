@@ -1,0 +1,22 @@
+[package]
+name = "store_money"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "0x money kernel — Precise i128 decimal engine, micro-USDT wire math, EVM/EIP-55 (golden primitives transplanted from OneRing)"
+
+[dependencies]
+# Layer-0 mandate: battle-tested crypto only. tiny-keccak is the canonical
+# 2-crate-file keccak used across the Rust EVM ecosystem — no hand-rolled permutations.
+tiny-keccak = { version = "2.0", default-features = false, features = ["keccak"] }
+
+[dev-dependencies]
+hex = "0.4"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,22 @@
+[package]
+name = "store_storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "0x delivery engine — AWS SigV4 GET presigner for Cloudflare R2 over sha2/hmac (no aws-sdk-s3)"
+
+[dependencies]
+# Layer-0 mandate: battle-tested crypto only — sha2/hmac from RustCrypto.
+# The aws-sdk-s3 dependency tree (~150 crates) is replaced by a ~200-line
+# exact SigV4 query presigner: compile stays ultra-fast, attack surface shrinks.
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

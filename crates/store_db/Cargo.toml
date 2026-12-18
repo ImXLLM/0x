@@ -1,0 +1,23 @@
+[package]
+name = "store_db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "0x persistence kernel — sqlx/SQLite WAL, BEGIN IMMEDIATE, transactional outbox (transplanted from OneRing kian-db)"
+
+[dependencies]
+# Layer-0 Decision 4B: standard sqlx migrations + portable SQL types
+# (TEXT/BIGINT/BOOLEAN) keep the PostgreSQL switch zero-friction.
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "uuid"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

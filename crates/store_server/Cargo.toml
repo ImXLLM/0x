@@ -1,0 +1,38 @@
+[package]
+name = "store_server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "0x API + worker — Axum 0.8 router (guest checkout, settle, presigned delivery) and the outbox drainer"
+
+[dependencies]
+store_money = { workspace = true }
+store_db = { workspace = true }
+store_storage = { workspace = true }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+getrandom = "0.3"
+hex = "0.4"
+
+[dev-dependencies]
+# Router::oneshot — in-process HTTP for the e2e seal test (no network, no reqwest).
+tower = { version = "0.5", features = ["util"] }
+
+[[bin]]
+name = "api"
+path = "src/bin/api.rs"
+
+[[bin]]
+name = "worker"
+path = "src/bin/worker.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
