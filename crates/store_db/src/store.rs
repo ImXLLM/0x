@@ -10,6 +10,10 @@
 //!  * the transactional outbox — orders flip and outbox events commit atomically,
 //!    "happened but unannounced" is impossible;
 //!  * the domain (this crate's callers) never sees raw `sqlx` transactions.
+//!
+//! Step-2 extension: [`crate::chain`] adds the autonomous-engine primitives
+//! (scanner cursor, anti-double-spend consumption, header chain, 6-state
+//! transitions) on the same `BEGIN IMMEDIATE` discipline.
 
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
@@ -49,15 +53,16 @@ pub struct OrderRow {
     pub product_id: String,
     /// Optional guest email for delivery.
     pub email: Option<String>,
-    /// `PENDING` | `SETTLED` | `EXPIRED`.
+    /// `PENDING` | `DETECTED` | `CONFIRMING` | `SETTLED` | `DISPATCHED` | `EXPIRED`.
     pub status: String,
     /// The unique floating-cent amount (micro-USDT) this order expects.
     pub expected_amount: i64,
-    /// The amount actually seen on-chain (micro-USDT) once settled.
+    /// The amount actually seen on-chain (micro-USDT) — accumulates across
+    /// partial (under-tolerance) transfers until the settlement gate passes.
     pub paid_amount: Option<i64>,
     /// The store's USDT deposit address.
     pub deposit_address: String,
-    /// On-chain transaction hash once settled.
+    /// On-chain transaction hash once detected/settled.
     pub tx_hash: Option<String>,
     /// The guest's capability token (constant-time compared).
     pub session_token: String,
@@ -65,6 +70,10 @@ pub struct OrderRow {
     pub created_at: i64,
     /// Payment window deadline (Unix seconds).
     pub expires_at: i64,
+    /// Unix seconds of the first accepted detection (Step-2 engine).
+    pub detected_at: Option<i64>,
+    /// Chain height of the detecting transfer (Step-2 engine).
+    pub detected_block: Option<i64>,
 }
 
 /// An outbox row (read side of the `OneRing` outbox contract).
@@ -256,7 +265,8 @@ impl Db {
     pub async fn find_order(&self, id: &str) -> DbResult<Option<OrderRow>> {
         sqlx::query_as::<_, OrderRow>(
             "SELECT id, product_id, email, status, expected_amount, paid_amount, \
-             deposit_address, tx_hash, session_token, created_at, expires_at \
+             deposit_address, tx_hash, session_token, created_at, expires_at, \
+             detected_at, detected_block \
              FROM orders WHERE id = ?",
         )
         .bind(id)
