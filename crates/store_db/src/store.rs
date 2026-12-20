@@ -329,6 +329,76 @@ impl Db {
         .await?;
         Ok(res.rows_affected())
     }
+
+    // ── Step-3 read surface (public catalog + Founder Flight Deck) ──────────
+
+    /// Every active product, newest first — the public catalog feed.
+    ///
+    /// # Errors
+    /// [`DbError::Sqlx`].
+    #[must_use = "the catalog feed is a decision input, not a side effect"]
+    pub async fn list_products(&self) -> DbResult<Vec<ProductRow>> {
+        sqlx::query_as::<_, ProductRow>(
+            "SELECT id, slug, title, price_usdt, r2_key, active, created_at \
+             FROM products WHERE active = TRUE ORDER BY created_at DESC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// The most recent orders for the Founder Flight Deck stream — newest
+    /// first, bounded by `limit` (the deck pins 50).
+    ///
+    /// # Errors
+    /// [`DbError::Sqlx`].
+    #[must_use = "the order stream is a decision input, not a side effect"]
+    pub async fn list_recent_orders(&self, limit: i64) -> DbResult<Vec<OrderRow>> {
+        sqlx::query_as::<_, OrderRow>(
+            "SELECT id, product_id, email, status, expected_amount, paid_amount, \
+             deposit_address, tx_hash, session_token, created_at, expires_at, \
+             detected_at, detected_block \
+             FROM orders ORDER BY created_at DESC, id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Count active products (deck catalog KPI).
+    ///
+    /// # Errors
+    /// [`DbError::Sqlx`].
+    #[must_use = "a KPI read is a decision input, not a side effect"]
+    pub async fn active_product_count(&self) -> DbResult<i64> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM products WHERE active = TRUE")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Settled revenue — `(SUM(paid_amount), COUNT(*))` over `SETTLED` and
+    /// `DISPATCHED` orders. `paid_amount` is what actually landed on-chain,
+    /// including tolerated underpayment edges and overpay tips: the honest
+    /// number.
+    ///
+    /// # Errors
+    /// [`DbError::Sqlx`].
+    #[must_use = "revenue is a decision input, not a side effect"]
+    pub async fn settled_volume(&self) -> DbResult<(i64, i64)> {
+        let sum: Option<i64> = sqlx::query_scalar(
+            "SELECT SUM(paid_amount) FROM orders WHERE status IN ('SETTLED', 'DISPATCHED')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM orders WHERE status IN ('SETTLED', 'DISPATCHED')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((sum.unwrap_or(0), count))
+    }
 }
 
 /// Extract the filesystem path from a `sqlite:` URL — `sqlite:data/0x.db`,

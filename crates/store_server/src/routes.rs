@@ -1,12 +1,22 @@
-//! The Axum 0.8 router — the complete Step-1 HTTP surface.
+//! The Axum 0.8 router — the complete Step-3 HTTP surface.
 //!
-//! | Route                   | Auth                    | Effect                                        |
-//! |-------------------------|-------------------------|-----------------------------------------------|
-//! | `GET  /health`          | none                    | liveness + env                                |
-//! | `POST /api/orders`      | none (guest checkout)   | order UUID + session token + floating-cent amount + deposit address |
-//! | `GET  /api/orders/{id}` | session token           | status; when `SETTLED` a 5-min presigned R2 URL |
-//! | `POST /api/admin/products` | `X-0X-Key` (constant-time) | catalog creation                    |
-//! | `POST /api/dev/mock-settle` | dev env only        | simulate on-chain confirmation, flip to `SETTLED`, trigger delivery |
+//! | Route                        | Auth                    | Effect                                        |
+//! |------------------------------|-------------------------|-----------------------------------------------|
+//! | `GET  /`                     | none                    | embedded guest storefront (`index.html`)      |
+//! | `GET  /admin`                | none                    | embedded Founder Flight Deck (`admin.html`)   |
+//! | `GET  /static/{file}`        | none (whitelist)        | embedded JS/CSS assets, strict MIME           |
+//! | `GET  /health`               | none                    | liveness + env                                |
+//! | `GET  /api/products`         | none                    | active catalog (no `r2_key` — never leaks)    |
+//! | `POST /api/orders`           | none (guest checkout)   | order UUID + session token + floating-cent amount + deposit address |
+//! | `GET  /api/orders/{id}`      | session token           | status; when settled a ≤5-min presigned R2 URL |
+//! | `GET  /api/admin/products`   | `X-0X-Key` (constant-time) | full catalog incl. R2 keys                 |
+//! | `POST /api/admin/products`   | `X-0X-Key` (constant-time) | catalog creation                           |
+//! | `GET  /api/admin/orders`     | `X-0X-Key`              | last 50 orders (no capability tokens)         |
+//! | `GET  /api/admin/stats`      | `X-0X-Key`              | revenue, order stages, scanner telemetry      |
+//! | `POST /api/dev/mock-settle`  | dev env only            | simulate on-chain confirmation, flip to `SETTLED`, trigger delivery |
+//!
+//! Every response passes the hardening middleware: strict CSP, `X-Frame-Options:
+//! DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 
 use axum::extract::{Path, Query, State};
 use axum::body::Bytes;
@@ -26,22 +36,30 @@ use store_money::micro::{
 use store_money::evm;
 use store_storage::MAX_PRESIGN_EXPIRY_SECS;
 
+use crate::assets;
 use crate::config::{Env, ORDER_TTL_SECS};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::util;
 
-/// Build the Step-1 router. In `prod` the mock-settlement route is never
+/// Build the Step-3 router. In `prod` the mock-settlement route is never
 /// registered — fail-closed by construction, not by a runtime check alone.
 pub fn build_router(state: Arc<AppState>) -> Router {
     let mut app = Router::new()
+        .route("/", get(serve_index))
+        .route("/admin", get(serve_admin))
+        .route("/static/{*file}", get(serve_static))
         .route("/health", get(health))
+        .route("/api/products", get(public_products))
         .route("/api/orders", post(create_order))
         .route("/api/orders/{id}", get(get_order))
-        .route("/api/admin/products", post(admin_create_product));
+        .route("/api/admin/products", get(admin_list_products).post(admin_create_product))
+        .route("/api/admin/orders", get(admin_list_orders))
+        .route("/api/admin/stats", get(admin_stats));
     if state.cfg.env == Env::Dev {
         app = app.route("/api/dev/mock-settle", post(mock_settle));
     }
+    app = app.layer(middleware::from_fn(security_headers_middleware));
     app = app.layer(middleware::from_fn_with_state(
         state.clone(),
         cors_middleware,
@@ -49,9 +67,94 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     app.with_state(state)
 }
 
+/// The hardening wall — every response this process emits (HTML, JS, JSON,
+/// errors) carries the full set. No inline script, no inline style, no
+/// framing, no MIME sniffing, no referrer leakage.
+async fn security_headers_middleware(req: axum::extract::Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert("content-security-policy",
+        axum::http::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self'; \
+             img-src 'self' data:; connect-src 'self'",
+        ));
+    h.insert("x-frame-options", axum::http::HeaderValue::from_static("DENY"));
+    h.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", axum::http::HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+// ── embedded web surface ────────────────────────────────────────────────────
+
+const MIME_HTML: &str = "text/html; charset=utf-8";
+const MIME_JS: &str = "text/javascript; charset=utf-8";
+const MIME_CSS: &str = "text/css; charset=utf-8";
+
+fn asset_response(bytes: &'static [u8], mime: &str) -> Response {
+    axum::http::Response::builder()
+        .header("content-type", mime)
+        .header("cache-control", "no-cache")
+        .body(axum::body::Body::from(bytes))
+        .expect("static asset response always builds")
+}
+
+async fn serve_index() -> Response {
+    asset_response(assets::INDEX_HTML, MIME_HTML)
+}
+
+async fn serve_admin() -> Response {
+    asset_response(assets::ADMIN_HTML, MIME_HTML)
+}
+
+/// Whitelist-only static serving — an unknown (or traversal-shaped) name is a
+/// 404 before the filesystem would ever have been consulted. There is no
+/// filesystem: the bytes live in the binary.
+async fn serve_static(Path(file): Path<String>) -> Result<Response, ApiError> {
+    match file.as_str() {
+        "app.js" => Ok(asset_response(assets::APP_JS, MIME_JS)),
+        "qr.js" => Ok(asset_response(assets::QR_JS, MIME_JS)),
+        "admin.js" => Ok(asset_response(assets::ADMIN_JS, MIME_JS)),
+        "styles.css" => Ok(asset_response(assets::STYLES_CSS, MIME_CSS)),
+        _ => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "ASSET_NOT_FOUND",
+            "no such embedded asset",
+        )),
+    }
+}
+
 /// The dev-mode CORS origin — `None` in prod (same-origin by deployment).
 fn dev_cors_origin(env: Env) -> Option<&'static str> {
     (env == Env::Dev).then_some(crate::config::DEV_CORS_ORIGIN)
+}
+
+// ── public catalog ──────────────────────────────────────────────────────────
+
+/// Public product shape — deliberately excludes `r2_key`, `id`, and every
+/// internal field: the storefront learns what it may sell, nothing else.
+#[derive(Debug, Serialize)]
+pub struct PublicProductResponse {
+    /// Slug (the only key a guest needs).
+    pub slug: String,
+    /// Display title.
+    pub title: String,
+    /// Price in micro-USDT.
+    pub price_usdt: i64,
+    /// Canonical decimal display.
+    pub price_usdt_display: String,
+}
+
+async fn public_products(State(state): State<Arc<AppState>>) -> Result<Json<Vec<PublicProductResponse>>, ApiError> {
+    let rows = state.db.list_products().await?;
+    Ok(Json(rows
+        .into_iter()
+        .map(|p| PublicProductResponse {
+            slug: p.slug,
+            title: p.title,
+            price_usdt: p.price_usdt,
+            price_usdt_display: format_micro(p.price_usdt),
+        })
+        .collect()))
 }
 
 // ── health ──────────────────────────────────────────────────────────────────
@@ -271,6 +374,191 @@ async fn get_order(
     }))
 }
 
+// ── admin surface (Founder Flight Deck) ────────────────────────────────────
+
+/// Constant-time `X-0X-Key` gate. Auth ALWAYS precedes body validation —
+/// unauthenticated callers never receive field-level feedback.
+fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let presented = headers
+        .get("x-0x-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if presented.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "ADMIN_KEY_REQUIRED",
+            "set the X-0X-Key header",
+        ));
+    }
+    if !util::ct_eq(presented, &state.cfg.admin_key) {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "ADMIN_KEY_INVALID",
+            "invalid X-0X-Key",
+        ));
+    }
+    Ok(())
+}
+
+async fn admin_list_products(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProductResponse>>, ApiError> {
+    require_admin(&state, &headers)?;
+    let rows = state.db.list_products().await?;
+    Ok(Json(rows
+        .into_iter()
+        .map(|p| ProductResponse {
+            id: p.id,
+            slug: p.slug,
+            title: p.title,
+            price_usdt: p.price_usdt,
+            price_usdt_display: format_micro(p.price_usdt),
+            r2_key: p.r2_key,
+            active: p.active,
+        })
+        .collect()))
+}
+
+/// Admin order-stream row — a deliberate projection of [`store_db::OrderRow`]:
+/// the guest's `session_token` capability NEVER leaves the server, not even
+/// to the founder's own browser.
+#[derive(Debug, Serialize)]
+pub struct AdminOrderRow {
+    /// Order UUID.
+    pub id: String,
+    /// Product UUID.
+    pub product_id: String,
+    /// Guest email (may be `None`).
+    pub email: Option<String>,
+    /// 6-state machine position.
+    pub status: String,
+    /// Floating-cent expectation (micro-USDT).
+    pub expected_amount: i64,
+    /// What landed on-chain so far (micro-USDT).
+    pub paid_amount: Option<i64>,
+    /// On-chain tx hash once detected/settled.
+    pub tx_hash: Option<String>,
+    /// Unix seconds — created.
+    pub created_at: i64,
+    /// Unix seconds — payment window closes.
+    pub expires_at: i64,
+    /// Unix seconds — first accepted detection.
+    pub detected_at: Option<i64>,
+}
+
+async fn admin_list_orders(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AdminOrderRow>>, ApiError> {
+    require_admin(&state, &headers)?;
+    let rows = state.db.list_recent_orders(50).await?;
+    Ok(Json(rows
+        .into_iter()
+        .map(|o| AdminOrderRow {
+            id: o.id,
+            product_id: o.product_id,
+            email: o.email,
+            status: o.status,
+            expected_amount: o.expected_amount,
+            paid_amount: o.paid_amount,
+            tx_hash: o.tx_hash,
+            created_at: o.created_at,
+            expires_at: o.expires_at,
+            detected_at: o.detected_at,
+        })
+        .collect()))
+}
+
+/// Scanner heartbeat verdict — `OK` inside the staleness window, `STALE`
+/// beyond it, `NEVER` before the worker's first cursor write.
+#[derive(Debug, Serialize)]
+pub struct ScannerTelemetry {
+    /// EVM chain id (8453 = Base mainnet).
+    pub chain_id: i64,
+    /// Highest fully-scanned block.
+    pub cursor: Option<i64>,
+    /// Highest observed chain tip.
+    pub tip_block: Option<i64>,
+    /// `tip_block − cursor` — the honest backlog depth.
+    pub lag_blocks: Option<i64>,
+    /// Unix seconds of the worker's last heartbeat.
+    pub updated_at: Option<i64>,
+    /// Heartbeat age in seconds right now.
+    pub age_secs: Option<i64>,
+    /// `OK` | `STALE` | `NEVER`.
+    pub health: &'static str,
+}
+
+/// The worker is a separate process: the API judges its health purely from
+/// the durable heartbeat in `scanner_state`. Beyond this age the scanner is
+/// presumed stalled (its normal tick is 3 s; 60 s is 20 missed ticks).
+const WORKER_STALE_SECS: i64 = 60;
+
+/// Base Mainnet chain id — the only chain the engine watches.
+const BASE_CHAIN_ID: i64 = 8453;
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsResponse {
+    /// Settled revenue (micro-USDT) — `SUM(paid_amount)` over settled+dispatched.
+    pub settled_volume_micro: i64,
+    /// Same number as a canonical decimal string.
+    pub settled_volume_usdt: String,
+    /// Orders that reached the money.
+    pub settled_orders: i64,
+    /// Awaiting payment.
+    pub pending_orders: i64,
+    /// Detected or confirming.
+    pub in_flight_orders: i64,
+    /// Active catalog size.
+    pub active_products: i64,
+    /// Scanner heartbeat block.
+    pub scanner: ScannerTelemetry,
+}
+
+async fn admin_stats(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<AdminStatsResponse>, ApiError> {
+    require_admin(&state, &headers)?;
+    let (volume, settled) = state.db.settled_volume().await?;
+    let (pending, in_flight, _done) = store_db::count_order_stages(&state.db).await?;
+    let products = state.db.active_product_count().await?;
+    let now = util::unix_now();
+    let scanner = match store_db::get_scanner_state(&state.db, BASE_CHAIN_ID).await? {
+        None => ScannerTelemetry {
+            chain_id: BASE_CHAIN_ID,
+            cursor: None,
+            tip_block: None,
+            lag_blocks: None,
+            updated_at: None,
+            age_secs: None,
+            health: "NEVER",
+        },
+        Some(s) => {
+            let age = now.saturating_sub(s.updated_at);
+            ScannerTelemetry {
+                chain_id: s.chain_id,
+                cursor: Some(s.last_scanned_block),
+                tip_block: Some(s.tip_block),
+                lag_blocks: Some(s.tip_block.saturating_sub(s.last_scanned_block)),
+                updated_at: Some(s.updated_at),
+                age_secs: Some(age),
+                health: if age <= WORKER_STALE_SECS { "OK" } else { "STALE" },
+            }
+        }
+    };
+    Ok(Json(AdminStatsResponse {
+        settled_volume_micro: volume,
+        settled_volume_usdt: format_micro(volume),
+        settled_orders: settled,
+        pending_orders: pending,
+        in_flight_orders: in_flight,
+        active_products: products,
+        scanner,
+    }))
+}
+
 // ── admin catalog ───────────────────────────────────────────────────────────
 
 /// `POST /api/admin/products` request.
@@ -312,24 +600,7 @@ async fn admin_create_product(
 ) -> Result<Json<ProductResponse>, ApiError> {
     // Auth BEFORE body validation — unauthenticated callers never receive
     // field-level feedback about the catalog.
-    let presented = headers
-        .get("x-0x-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if presented.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "ADMIN_KEY_REQUIRED",
-            "set the X-0X-Key header",
-        ));
-    }
-    if !util::ct_eq(presented, &state.cfg.admin_key) {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "ADMIN_KEY_INVALID",
-            "invalid X-0X-Key",
-        ));
-    }
+    require_admin(&state, &headers)?;
     let req: AdminCreateProductRequest = serde_json::from_slice(&body).map_err(|e| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

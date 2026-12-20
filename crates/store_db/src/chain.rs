@@ -48,6 +48,8 @@ pub struct ScannerStateRow {
     pub chain_id: i64,
     /// Highest block whose logs have been fully processed.
     pub last_scanned_block: i64,
+    /// Highest chain tip observed by the worker (Step-3 telemetry).
+    pub tip_block: i64,
     /// Unix seconds of the last cursor write.
     pub updated_at: i64,
 }
@@ -58,7 +60,8 @@ pub struct ScannerStateRow {
 /// [`DbError::Sqlx`].
 pub async fn get_scanner_state(db: &Db, chain_id: i64) -> DbResult<Option<ScannerStateRow>> {
     sqlx::query_as::<_, ScannerStateRow>(
-        "SELECT chain_id, last_scanned_block, updated_at FROM scanner_state WHERE chain_id = ?",
+        "SELECT chain_id, last_scanned_block, tip_block, updated_at \
+         FROM scanner_state WHERE chain_id = ?",
     )
     .bind(chain_id)
     .fetch_optional(db.pool())
@@ -66,19 +69,30 @@ pub async fn get_scanner_state(db: &Db, chain_id: i64) -> DbResult<Option<Scanne
     .map_err(Into::into)
 }
 
-/// Upsert the scanner cursor (`BEGIN IMMEDIATE` — one writer, always durable).
+/// Upsert the scanner cursor together with the observed chain tip
+/// (`BEGIN IMMEDIATE` — one writer, always durable). The cursor write doubles
+/// as the worker's durable heartbeat: Step-3 telemetry ages `updated_at` into
+/// a health verdict for the Founder Flight Deck.
 ///
 /// # Errors
 /// [`DbError::Sqlx`].
-pub async fn set_scanner_state(db: &Db, chain_id: i64, last_block: i64, now: i64) -> DbResult<()> {
+pub async fn set_scanner_state(
+    db: &Db,
+    chain_id: i64,
+    last_block: i64,
+    tip_block: i64,
+    now: i64,
+) -> DbResult<()> {
     let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
-        "INSERT INTO scanner_state (chain_id, last_scanned_block, updated_at) VALUES (?, ?, ?) \
+        "INSERT INTO scanner_state (chain_id, last_scanned_block, tip_block, updated_at) \
+         VALUES (?, ?, ?, ?) \
          ON CONFLICT(chain_id) DO UPDATE SET last_scanned_block = excluded.last_scanned_block, \
-         updated_at = excluded.updated_at",
+         tip_block = excluded.tip_block, updated_at = excluded.updated_at",
     )
     .bind(chain_id)
     .bind(last_block)
+    .bind(tip_block)
     .bind(now)
     .execute(&mut *tx)
     .await?;

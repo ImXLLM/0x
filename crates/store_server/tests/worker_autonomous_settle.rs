@@ -310,7 +310,7 @@ async fn replayed_logs_are_rejected_by_the_double_spend_guard() {
     // The node re-serves the same log (cursor rewound — e.g. an operator
     // misstep or a re-sync). The guard must reject the replay: no second
     // settlement, no duplicate outbox event, a counted skip.
-    set_scanner_state(&app.db, CHAIN_BASE_MAINNET, 100, 9_999).await.unwrap();
+    set_scanner_state(&app.db, CHAIN_BASE_MAINNET, 100, 104, 9_999).await.unwrap();
     let out = engine.scan_once().await;
     assert!(out.scanned);
     assert_eq!(out.skipped_consumed, 1, "the (tx_hash, log_index) PK must reject the replay");

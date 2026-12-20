@@ -444,7 +444,7 @@ impl WorkerEngine {
         // 5. confirmations + cursor advance.
         self.run_confirmations(tip, &mut out, now).await;
         if out.reorg_at.is_none() {
-            if let Err(e) = set_scanner_state(&self.state.db, self.cfg.chain_id, to, now).await {
+            if let Err(e) = set_scanner_state(&self.state.db, self.cfg.chain_id, to, tip, now).await {
                 self.record_error("db scanner-state write", &e.to_string());
                 out.errors += 1;
             } else {
