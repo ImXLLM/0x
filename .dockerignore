@@ -1,0 +1,15 @@
+# 0x — build context hygiene: the daemon sees sources and the seal, nothing else.
+target/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+.git/
+.gitignore
+Dockerfile
+docker-compose.yml
+.dockerignore
+docs/

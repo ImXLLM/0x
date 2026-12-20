@@ -1,0 +1,45 @@
+# 0x — docker-compose (Step 4 · directive 0X-EXEC-STEP-4-100PCT, Decision 4A)
+#
+# One image, two sovereign processes: the api (HTTP + embedded web surface)
+# and the worker (autonomous Base settlement engine). They share exactly one
+# thing — the SQLite WAL volume — and nothing else. No postgres, no redis, no
+# message broker: the transactional outbox IS the queue.
+#
+#   cp .env.example .env      # fill the 12 variables (the hard ceiling)
+#   docker compose up -d
+#   curl -s localhost:8080/health
+
+services:
+  api:
+    build: .
+    image: 0x:step4
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      0X_BIND_ADDR: 0.0.0.0:8080
+      0X_DATABASE_URL: sqlite:/data/0x.db
+    volumes:
+      - 0x-data:/data
+    user: "65532:65532"
+    # scratch carries no shell — liveness is /health over plain HTTP,
+    # probed from outside the container (LB / uptime monitor / host cron).
+
+  worker:
+    image: 0x:step4
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      0X_DATABASE_URL: sqlite:/data/0x.db
+      0X_BIND_ADDR: 0.0.0.0:8080   # required by the shared contract; never bound
+    volumes:
+      - 0x-data:/data
+    user: "65532:65532"
+    command: ["/usr/local/bin/worker"]
+    # Zero Hot-Key: the worker only READS the chain (no keys exist to hold).
+
+volumes:
+  0x-data:
