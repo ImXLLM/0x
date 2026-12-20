@@ -12,6 +12,8 @@ description = "0x money kernel — Precise i128 decimal engine, micro-USDT wire 
 tiny-keccak = { version = "2.0", default-features = false, features = ["keccak"] }
 
 [dev-dependencies]
+# Step-4 property testing — Hypothesis-style fuzzing with shrinking (3A adjunct).
+proptest = "1"
 hex = "0.4"
 
 [lints.rust]
