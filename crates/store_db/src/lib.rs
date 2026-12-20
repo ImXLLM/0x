@@ -21,8 +21,8 @@ pub const NAME: &str = "store_db";
 pub use chain::{
     consume_and_accumulate, consume_and_detect, count_order_stages, find_claimable_orders,
     find_in_flight_orders, get_scanner_state, mark_order_dispatched, promote_accumulated,
-    promote_order, record_block_header, set_scanner_state, settle_in_flight, ConsumeVerdict,
-    HeaderVerdict, ScannerStateRow,
+    promote_order, record_block_header, revert_orphaned_segment, set_scanner_state,
+    settle_in_flight, ConsumeVerdict, HeaderVerdict, ReorgRevert, ScannerStateRow,
 };
 pub use error::{DbError, DbResult};
 pub use outbox::{mark_outbox_published, pending_outbox, ORDER_SETTLED_EVENT};

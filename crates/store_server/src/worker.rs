@@ -26,15 +26,28 @@
 //! The janitor (60 s) sweeps expired `PENDING` orders; payments arriving for
 //! an order expired within the last 24 h revive it through the same machine.
 //! No human decision exists anywhere on this path — Zero-HITL by construction.
+//!
+//! Re-orgs are recovered, not fatal (Step-4 chaos mandate): a header divergence
+//! atomically reverts the suspect segment — headers forgotten, consumed pairs
+//! rolled back with their credits subtracted from `paid_amount`, detections
+//! flipped back to `PENDING` — and rewinds the cursor. The next tick re-scans:
+//! a surviving transfer is re-detected fresh at its canonical height
+//! (confirmation clock restarts, money re-credited once), an orphaned transfer
+//! is never re-observed and never settles. A fork deeper than the divergence
+//! point is healed by escalation: if the next scan diverges again at/below the
+//! same height, the revert reaches one full scan window (50 blocks) deeper —
+//! everything real is restored by the canonical re-consumption.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use store_db::{
     consume_and_accumulate, consume_and_detect, count_order_stages, find_claimable_orders,
     find_in_flight_orders, get_scanner_state, mark_order_dispatched, pending_outbox,
-    promote_accumulated, promote_order, record_block_header, set_scanner_state, settle_in_flight,
-    ConsumeVerdict, HeaderVerdict, OrderRow, ORDER_SETTLED_EVENT,
+    promote_accumulated, promote_order, record_block_header, revert_orphaned_segment,
+    set_scanner_state, settle_in_flight, ConsumeVerdict, HeaderVerdict, OrderRow,
+    ORDER_SETTLED_EVENT,
 };
 use store_money::evm;
 use store_money::micro::{is_settlement_accepted, UNDERPAYMENT_TOLERANCE_MICROS};
@@ -317,6 +330,10 @@ pub struct ScanOutcome {
     pub reorg_at: Option<i64>,
     /// Errors swallowed (and counted) this tick.
     pub errors: u64,
+    /// In-flight detections still awaiting canonical re-confirmation this
+    /// tick (defensive: the recovery path reverts them to `PENDING`, so a
+    /// well-formed ledger never carries an in-flight row without a block).
+    pub awaiting_reconfirm: u64,
 }
 
 /// The engine's fixed view of the world — normalized (lowercase) identifiers.
@@ -355,6 +372,11 @@ pub struct WorkerEngine {
     rpc: RpcClient,
     cfg: EngineConfig,
     health: Arc<Mutex<WorkerHealth>>,
+    /// The last divergence height this process saw (`0` = none). Two
+    /// consecutive divergences at/below the same height mean the fork is
+    /// deeper than the cursor knew — the recovery escalates one full scan
+    /// window deeper (the canonical re-scan restores everything real).
+    last_reorg_at: AtomicI64,
 }
 
 impl WorkerEngine {
@@ -370,6 +392,7 @@ impl WorkerEngine {
             rpc,
             cfg,
             health,
+            last_reorg_at: AtomicI64::new(0),
         }
     }
 
@@ -433,10 +456,13 @@ impl WorkerEngine {
             return out;
         };
 
-        // 3. headers — walk and parent-check; a divergence halts everything.
-        if !self.walk_headers(from, to, &mut out, now).await {
+        // 3. headers — walk and parent-check; a divergence triggers the
+        //    recovery path (revert + rewind, escalating on deep forks) and
+        //    halts this tick.
+        if !self.walk_headers(tip, from, to, &mut out, now).await {
             return out; // fail-closed: no cursor advance, no log reads
         }
+        self.last_reorg_at.store(0, Ordering::Relaxed); // clean walk — reset
 
         // 4. logs — decode, ladder, atomic consumption.
         self.fetch_and_match_logs(from, to, &mut out, now).await;
@@ -486,7 +512,10 @@ impl WorkerEngine {
 
     /// Walk and parent-check every header of the window. Returns `false` when
     /// the scan must halt (re-org divergence, malformed header, rpc/db failure).
-    async fn walk_headers(&self, from: i64, to: i64, out: &mut ScanOutcome, now: i64) -> bool {
+    /// On a divergence the recovery path runs before the halt: the rewritten
+    /// history is purged, orphan-segment detections are suspended, and the
+    /// cursor is rewound to the fork point so the next tick re-scans the fork.
+    async fn walk_headers(&self, tip: i64, from: i64, to: i64, out: &mut ScanOutcome, now: i64) -> bool {
         for b in from..=to {
             let header = match self.rpc.eth_get_block_by_number(b).await {
                 Ok(h) => h,
@@ -510,10 +539,51 @@ impl WorkerEngine {
             {
                 Ok(HeaderVerdict::Recorded | HeaderVerdict::Known) => {}
                 Ok(HeaderVerdict::Reorg(n, stored)) => {
+                    // The fork is the new truth — recover atomically, then
+                    // halt this tick. [`revert_orphaned_segment`] forgets the
+                    // rewritten headers, rolls back the suspect consumption
+                    // ledger with its credits, and reverts the detections that
+                    // rode the segment; the cursor rewinds so the next tick
+                    // re-scans canonically. A second divergence at/below the
+                    // same height means the fork is deeper than the cursor
+                    // knew — the revert reaches one full scan window deeper;
+                    // the canonical re-scan restores everything real.
+                    let prev = self.last_reorg_at.load(Ordering::Relaxed);
+                    let revert_from = if prev != 0 && n <= prev {
+                        n - SCAN_WINDOW_BLOCKS
+                    } else {
+                        n
+                    };
+                    let revert_from = revert_from.max(0);
+                    self.last_reorg_at.store(n, Ordering::Relaxed);
+                    let reverted = match revert_orphaned_segment(&self.state.db, revert_from).await
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.record_error("reorg recovery revert", &e.to_string());
+                            out.errors += 1;
+                            return false;
+                        }
+                    };
+                    if let Err(e) = set_scanner_state(
+                        &self.state.db,
+                        self.cfg.chain_id,
+                        revert_from - 1,
+                        tip,
+                        now,
+                    )
+                    .await
+                    {
+                        self.record_error("reorg recovery rewind", &e.to_string());
+                        out.errors += 1;
+                        return false;
+                    }
                     self.record_error(
                         "reorg",
                         &format!(
-                            "block {n} diverges from stored history (stored parent/hash {stored})"
+                            "block {n} diverges from stored history (stored parent/hash {stored}) \
+                             — reverted from {revert_from}: {} header(s), {} pair(s), {} detection(s)",
+                            reverted.headers, reverted.pairs, reverted.detections
                         ),
                     );
                     out.reorg_at = Some(n);
@@ -762,11 +832,11 @@ impl WorkerEngine {
         };
         for order in in_flight {
             let Some(detected_block) = order.detected_block else {
-                self.record_error(
-                    "db in-flight shape",
-                    &format!("order {} is in flight without detected_block", order.id),
-                );
-                out.errors += 1;
+                // Suspended by re-org recovery: the detection rode a segment
+                // that the chain rewrote. It must NOT settle until the canonical
+                // chain re-observes the transfer and re-arms the clock
+                // (the replay path in [`WorkerEngine::rearm_from_replay`]).
+                out.awaiting_reconfirm += 1;
                 continue;
             };
             if tip >= detected_block + self.cfg.confirmation_depth {

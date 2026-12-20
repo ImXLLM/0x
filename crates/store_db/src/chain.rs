@@ -152,6 +152,90 @@ pub async fn record_block_header(
     Ok(HeaderVerdict::Recorded)
 }
 
+/// Re-org recovery — revert every effect recorded on the orphaned segment
+/// (`block_number >= from_block`), one atomic `BEGIN IMMEDIATE` transaction:
+///   * the rewritten **headers** are forgotten — the canonical (fork) headers
+///     can re-record with clean parent linkage from the fork point;
+///   * consumed pairs on the segment are **deleted** — the canonical re-scan
+///     re-consumes surviving transfers from scratch (fresh PK rows at the
+///     canonical height, so the confirmation clock restarts honestly);
+///     pairs already applied to `SETTLED`/`DISPATCHED` orders are **kept**:
+///     a delivered sale is immutable history and its revenue stays booked;
+///   * their credited amounts are subtracted back out of `paid_amount`
+///     (a phantom credit from a block the chain rewrote can never widen the
+///     settlement gate — zero-value rescue is impossible);
+///   * detections that rode the segment flip back to `PENDING`
+///     (`detected_at` / `detected_block` cleared) — an orphaned transfer can
+///     never settle, and a transfer that survives the fork is simply
+///     re-detected by the next tick's normal pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReorgRevert {
+    /// Stored headers purged from the fork point upward.
+    pub headers: u64,
+    /// Consumed `(tx_hash, log_index)` pairs rolled back.
+    pub pairs: u64,
+    /// `DETECTED`/`CONFIRMING` orders reverted to `PENDING`.
+    pub detections: u64,
+}
+
+/// Run the re-org revert — see [`ReorgRevert`].
+///
+/// # Errors
+/// [`DbError::Sqlx`].
+pub async fn revert_orphaned_segment(db: &Db, from_block: i64) -> DbResult<ReorgRevert> {
+    let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await?;
+    // Per-order sums of the orphaned credits — computed before deletion.
+    // Settlements already dispatched are immutable: their pairs stay booked.
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT order_id, COALESCE(SUM(amount_micro), 0) FROM consumed_txs \
+         WHERE block_number >= ? \
+         AND order_id NOT IN (SELECT id FROM orders WHERE status IN ('SETTLED', 'DISPATCHED')) \
+         GROUP BY order_id",
+    )
+    .bind(from_block)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (order_id, sum) in &rows {
+        sqlx::query(
+            "UPDATE orders SET paid_amount = \
+             CASE WHEN COALESCE(paid_amount, 0) - ? <= 0 THEN NULL ELSE paid_amount - ? END \
+             WHERE id = ?",
+        )
+        .bind(sum)
+        .bind(sum)
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let headers = sqlx::query("DELETE FROM block_headers WHERE block_number >= ?")
+        .bind(from_block)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let pairs = sqlx::query(
+        "DELETE FROM consumed_txs WHERE block_number >= ? \
+         AND order_id NOT IN (SELECT id FROM orders WHERE status IN ('SETTLED', 'DISPATCHED'))",
+    )
+    .bind(from_block)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let detections = sqlx::query(
+        "UPDATE orders SET status = 'PENDING', detected_at = NULL, detected_block = NULL \
+         WHERE status IN ('DETECTED', 'CONFIRMING') AND detected_block >= ?",
+    )
+    .bind(from_block)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(ReorgRevert {
+        headers,
+        pairs,
+        detections,
+    })
+}
+
 /// Orders the matching ladder may claim: `PENDING` (any age) plus `EXPIRED`
 /// inside the 24 h revival window — the Zero-HITL candidate set.
 ///
