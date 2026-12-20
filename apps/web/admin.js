@@ -170,11 +170,28 @@
     }
   }
 
+  /* ── treasury (read-only, zero hot-key) ── */
+  function renderTreasury(t) {
+    $("t-balance").textContent = t.balance_usdt + " USDT";
+    $("t-micro").textContent = t.balance_raw_micro.toLocaleString("en-US") + " micro-USDT on-chain";
+    $("t-addr").textContent = t.deposit_address;
+    $("t-link").href = "https://basescan.org/address/" + t.deposit_address;
+    $("t-when").textContent = "queried " + when(t.queried_at) + " · chain " + t.chain_id;
+  }
+
+  function treasuryDown(res) {
+    $("t-balance").textContent = "—";
+    $("t-micro").textContent = res.status === 503
+      ? "chain endpoints not configured for the api process"
+      : "balanceOf unreachable (HTTP " + res.status + ")";
+  }
+
   async function refreshAll() {
-    const [stats, orders, products] = await Promise.all([
+    const [stats, orders, products, treasury] = await Promise.all([
       api("GET", "/api/admin/stats"),
       api("GET", "/api/admin/orders"),
       api("GET", "/api/admin/products"),
+      api("GET", "/api/admin/treasury"),
     ]);
     if (stats.status === 401 || orders.status === 401) {
       // key revoked mid-session — relock
@@ -188,6 +205,8 @@
     if (stats.status === 200) renderStats(stats.json);
     if (orders.status === 200) renderOrders(orders.json);
     if (products.status === 200) renderProducts(products.json);
+    if (treasury.status === 200) renderTreasury(treasury.json);
+    else treasuryDown(treasury);
   }
 
   if (key) tryUnlock(true);

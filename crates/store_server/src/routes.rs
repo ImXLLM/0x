@@ -13,6 +13,7 @@
 //! | `POST /api/admin/products`   | `X-0X-Key` (constant-time) | catalog creation                           |
 //! | `GET  /api/admin/orders`     | `X-0X-Key`              | last 50 orders (no capability tokens)         |
 //! | `GET  /api/admin/stats`      | `X-0X-Key`              | revenue, order stages, scanner telemetry      |
+//! | `GET  /api/admin/treasury`   | `X-0X-Key`              | read-only on-chain USDT balance (Zero Hot-Key)|
 //! | `POST /api/dev/mock-settle`  | dev env only            | simulate on-chain confirmation, flip to `SETTLED`, trigger delivery |
 //!
 //! Every response passes the hardening middleware: strict CSP, `X-Frame-Options:
@@ -27,7 +28,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use store_db::{NewOrder, NewProduct, ORDER_SETTLED_EVENT};
 use store_money::micro::{
     apply_payment_jitter, format_micro, is_settlement_accepted, jitter_from_u32, parse_usdt,
@@ -55,7 +56,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/orders/{id}", get(get_order))
         .route("/api/admin/products", get(admin_list_products).post(admin_create_product))
         .route("/api/admin/orders", get(admin_list_orders))
-        .route("/api/admin/stats", get(admin_stats));
+        .route("/api/admin/stats", get(admin_stats))
+        .route("/api/admin/treasury", get(admin_treasury));
     if state.cfg.env == Env::Dev {
         app = app.route("/api/dev/mock-settle", post(mock_settle));
     }
@@ -556,6 +558,86 @@ async fn admin_stats(
         in_flight_orders: in_flight,
         active_products: products,
         scanner,
+    }))
+}
+
+// ── non-custodial treasury inspection (Zero Hot-Key, Step-4 1A) ───────────
+
+/// The lazily-built read-only RPC client behind [`admin_treasury`]. Built on
+/// the first request that finds `0X_RPC_URL_PRIMARY` / `0X_RPC_URL_FALLBACK`
+/// configured; a failed configuration is retried on every request, so a
+/// deployment heals without a restart. No keys ever exist to store.
+static TREASURY_RPC: OnceLock<crate::rpc::RpcClient> = OnceLock::new();
+
+fn treasury_client() -> Result<&'static crate::rpc::RpcClient, ApiError> {
+    if let Some(client) = TREASURY_RPC.get() {
+        return Ok(client);
+    }
+    let cfg = crate::rpc::RpcConfig::from_env().map_err(|e| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TREASURY_UNAVAILABLE",
+            format!("chain endpoints not configured for this process: {e}"),
+        )
+    })?;
+    let client = crate::rpc::RpcClient::new(&cfg.primary, &cfg.fallback).map_err(|e| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TREASURY_UNAVAILABLE",
+            e.to_string(),
+        )
+    })?;
+    let _ = TREASURY_RPC.set(client);
+    Ok(TREASURY_RPC.get().expect("the client was just stored"))
+}
+
+/// `GET /api/admin/treasury` response — the on-chain state of the deposit
+/// address, read with `balanceOf` via `eth_call`. No custody, no keys, no
+/// transfer function: the founder sees the reserves exactly as the chain does.
+#[derive(Debug, Serialize)]
+pub struct TreasuryResponse {
+    /// The deposit address in canonical EIP-55 form.
+    pub deposit_address: String,
+    /// The canonical Base USDT contract inspected.
+    pub contract: &'static str,
+    /// EVM chain id (8453 = Base mainnet).
+    pub chain_id: i64,
+    /// Raw on-chain balance in micro-USDT (the wire identity for 6 decimals).
+    pub balance_raw_micro: i64,
+    /// Same number as a canonical decimal string.
+    pub balance_usdt: String,
+    /// Unix seconds of the query.
+    pub queried_at: i64,
+    /// The custody statement — part of the API surface on purpose.
+    pub custody: &'static str,
+}
+
+async fn admin_treasury(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<TreasuryResponse>, ApiError> {
+    require_admin(&state, &headers)?;
+    let client = treasury_client()?;
+    let balance_raw_micro = client
+        .usdt_balance_of(&state.cfg.deposit_address)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "RPC_ERROR",
+                format!("balanceOf failed: {e}"),
+            )
+        })?;
+    let deposit_address = evm::to_eip55(&state.cfg.deposit_address)
+        .unwrap_or_else(|_| state.cfg.deposit_address.clone());
+    Ok(Json(TreasuryResponse {
+        deposit_address,
+        contract: crate::rpc::BASE_USDT_CONTRACT,
+        chain_id: crate::rpc::CHAIN_BASE_MAINNET,
+        balance_raw_micro,
+        balance_usdt: format_micro(balance_raw_micro),
+        queried_at: util::unix_now(),
+        custody: "zero hot-key: read-only balanceOf — the server holds no private keys",
     }))
 }
 

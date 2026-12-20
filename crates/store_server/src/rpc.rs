@@ -30,6 +30,11 @@ pub const BASE_USDT_CONTRACT: &str = "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2
 /// Confirmation depth default — a detection settles after this many blocks.
 pub const DEFAULT_CONFIRMATION_DEPTH: i64 = 3;
 
+/// `balanceOf(address)` selector — `keccak("balanceOf(address)")[0..4]`, the
+/// canonical ERC-20 read. Used by the Zero-Hot-Key treasury inspection: an
+/// `eth_call` can never move funds, by protocol design.
+pub const BALANCE_OF_SELECTOR: &str = "0x70a08231";
+
 /// Backoff schedule bases (ms): 2 s, 4 s, 8 s, 16 s, then the 30 s hard cap.
 const BACKOFF_BASE_MS: [u64; 5] = [2_000, 4_000, 8_000, 16_000, 30_000];
 
@@ -382,6 +387,51 @@ impl RpcClient {
                 .to_owned(),
         })
     }
+
+    /// `eth_call(to, data, "latest")` — a read-only contract invocation: it
+    /// executes against the node's state and can never emit a transaction,
+    /// spend gas, or move funds. The backbone of the Zero-Hot-Key treasury.
+    ///
+    /// # Errors
+    /// Anything [`RpcClient::call`] raises, plus [`RpcError::Protocol`] on a
+    /// non-string result.
+    pub async fn eth_call(&self, to: &str, data: &str) -> Result<String, RpcError> {
+        let result = self
+            .call("eth_call", json!([{"to": to, "data": data}, "latest"]))
+            .await?;
+        result
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| RpcError::Protocol("eth_call result is not a string".into()))
+    }
+
+    /// Read-only ERC-20 `balanceOf` on the canonical Base USDT for the store's
+    /// deposit address. The raw result is already micro-USDT (6 decimals — the
+    /// scaling identity), guarded into the i64 wire range. Strict word shape:
+    /// anything but a full `0x` + 64-hex word is a protocol error.
+    ///
+    /// # Errors
+    /// Anything [`RpcClient::eth_call`] raises, plus [`RpcError::Overflow`].
+    pub async fn usdt_balance_of(&self, deposit_address: &str) -> Result<i64, RpcError> {
+        let raw = self
+            .eth_call(BASE_USDT_CONTRACT, &balance_of_calldata(deposit_address))
+            .await?;
+        if raw.len() != 66 || !raw[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(RpcError::Protocol(format!(
+                "balanceOf returned a {}-char word, expected 0x + 64 hex",
+                raw.len()
+            )));
+        }
+        parse_hex_qty(&raw)
+    }
+}
+
+/// The ABI calldata for `balanceOf(address)` — the 4-byte selector plus one
+/// left-padded 32-byte address word (72 hex chars after `0x`).
+#[must_use]
+pub fn balance_of_calldata(address: &str) -> String {
+    let body = address.trim().trim_start_matches("0x").to_ascii_lowercase();
+    format!("{BALANCE_OF_SELECTOR}{}{body}", "0".repeat(24))
 }
 
 /// Draw 32 bits of OS entropy for the backoff jitter.
@@ -525,5 +575,21 @@ mod tests {
         assert!(RpcClient::new("http://127.0.0.1:1", "http://127.0.0.1:2").is_ok());
         assert!(RpcClient::new("ftp://a.example", "https://b.example").is_err());
         assert!(RpcClient::new("", "https://b.example").is_err());
+    }
+
+    #[test]
+    fn balance_of_calldata_encodes_the_canonical_shape() {
+        let cd = balance_of_calldata("0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb");
+        assert_eq!(cd.len(), 2 + 8 + 64, "0x + selector + one padded word");
+        assert!(cd.starts_with(BALANCE_OF_SELECTOR));
+        assert_eq!(&cd[10..34], "0".repeat(24).as_str(), "12 zero bytes of address padding");
+        assert_eq!(
+            &cd[34..],
+            "d1220a0cf47c7b9be7a2e6ba89f429762e7b9adb",
+            "the address body is lowercased, no 0x"
+        );
+        // uniform-case addresses pass through unchanged
+        let lower = balance_of_calldata("0xd1220a0cf47c7b9be7a2e6ba89f429762e7b9adb");
+        assert_eq!(lower, cd);
     }
 }

@@ -45,6 +45,15 @@
       </div>
     </div>
 
+    <div class="panel scanline">
+      <h2>Treasury — non-custodial (zero hot-key)</h2>
+      <div class="kpis">
+        <div class="kpi"><div class="k">TREASURY RESERVES</div><div class="v money" id="t-balance">—</div><div class="s" id="t-micro">read-only balanceOf · live from Base</div></div>
+        <div class="kpi"><div class="k">DEPOSIT ADDRESS</div><div class="v" id="t-addr">—</div><div class="s"><a id="t-link" href="https://basescan.org" target="_blank" rel="noopener">view on basescan ↗</a></div></div>
+        <div class="kpi"><div class="k">CUSTODY</div><div class="v">ZERO HOT-KEY</div><div class="s" id="t-when">the server holds no private keys</div></div>
+      </div>
+    </div>
+
     <div class="two-col">
       <div class="panel">
         <h2>Register product</h2>
@@ -72,7 +81,7 @@
 
 <footer>
   <span>least-privilege: this deck holds read-only R2 GET powers</span>
-  <span>X-0X-Key · constant-time · sessionStorage lifetime</span>
+  <span>treasury inspection is eth_call-only · zero hot-key by construction</span>
 </footer>
 
 <script src="/static/admin.js" defer></script>
