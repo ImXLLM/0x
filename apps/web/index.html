@@ -1,147 +1,85 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>0x — steel core</title>
-<style>
-  :root { --bg:#0b0e14; --panel:#121722; --line:#1f2735; --txt:#e6ebf4; --dim:#8a94a8; --ok:#3ddc84; --warn:#ffb454; --bad:#ff5d5d; --accent:#7aa2ff; }
-  * { box-sizing:border-box; margin:0; }
-  body { background:var(--bg); color:var(--txt); font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; padding:24px; max-width:760px; margin:0 auto; }
-  h1 { font-size:18px; letter-spacing:.08em; } h1 span { color:var(--accent); }
-  .sub { color:var(--dim); margin:4px 0 20px; font-size:12px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
-  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.12em; color:var(--dim); margin-bottom:12px; }
-  label { display:block; color:var(--dim); font-size:11px; margin:10px 0 4px; }
-  input { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--txt); border-radius:6px; padding:8px 10px; font:inherit; }
-  input:focus { outline:none; border-color:var(--accent); }
-  button { background:var(--accent); border:none; color:#0b0e14; font:inherit; font-weight:700; border-radius:6px; padding:9px 16px; cursor:pointer; margin-top:12px; }
-  button.dev { background:var(--warn); }
-  button:disabled { opacity:.4; cursor:default; }
-  pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-all; }
-  .row { display:flex; gap:12px; } .row > div { flex:1; }
-  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); }
-  .ok { color:var(--ok); border-color:var(--ok); } .bad { color:var(--bad); border-color:var(--bad); } .warn { color:var(--warn); border-color:var(--warn); }
-  a { color:var(--accent); }
-  .hide { display:none; }
-</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0x — sovereign store</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <h1>0<span>X</span> · steel core store</h1>
-  <p class="sub">Step 1 — guest checkout on USDT · floating-cent matching · 5-minute delivery links<br />
-  API base <input id="base" style="width:280px;font-size:12px" value="" placeholder="(same origin)" /></p>
+<header class="top">
+  <div class="brand"><span class="hex">0x</span> sovereign store</div>
+  <div class="net">Base Mainnet · <b>USDT</b> · chain 8453 · zero human in the loop</div>
+</header>
 
-  <div class="card">
-    <h2>Api health</h2>
-    <button id="ping">GET /health</button>
-    <pre id="health" class="hide"></pre>
-  </div>
+<main>
+  <section id="products" class="grid" aria-live="polite">
+    <div class="card"><div class="desc">loading catalog…</div></div>
+  </section>
+</main>
 
-  <div class="card">
-    <h2>1 · Guest checkout</h2>
-    <div class="row">
-      <div>
-        <label>Product slug</label>
-        <input id="slug" value="steel-core" />
+<footer>
+  <span>0x engine · step 3 hardened surface</span>
+  <span>payments settle autonomously · delivery via presigned R2</span>
+</footer>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="modal scanline" role="dialog" aria-modal="true" aria-label="Checkout">
+    <button class="x" id="close" aria-label="Close">×</button>
+
+    <div id="view-checkout" class="view">
+      <h2 id="co-title">Checkout</h2>
+      <p class="dim" id="co-sub">Direct USDT transfer on Base. Your payment is matched on-chain by its unique cent-level amount.</p>
+      <div class="field">
+        <label for="email">Email (optional — only if you want a receipt)</label>
+        <input id="email" type="email" autocomplete="email" placeholder="you@example.com">
       </div>
-      <div>
-        <label>Email (optional)</label>
-        <input id="email" value="" placeholder="buyer@example.com" />
+      <button class="btn wide" id="create">Create payment order</button>
+      <p class="err" id="co-err" hidden></p>
+    </div>
+
+    <div id="view-pay" class="view" hidden>
+      <h2>Send exactly</h2>
+      <div class="amount"><span id="amt">—</span><span class="unit">USDT</span></div>
+      <div class="micronote" id="micro">—</div>
+
+      <div class="ladder" id="ladder"><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="ladder-labels" id="ladder-labels">
+        <span>PENDING</span><span>DETECTED</span><span>CONFIRMING</span><span>SETTLED</span><span>DISPATCHED</span>
       </div>
+
+      <div class="qr-box">
+        <div id="qr"></div>
+        <div class="qr-toggle">
+          <button class="chip on" id="qr-eip">Wallet · EIP-681</button>
+          <button class="chip" id="qr-raw">Raw address</button>
+        </div>
+      </div>
+
+      <div class="addr-row">
+        <code id="addr">—</code>
+        <button class="chip" id="copy">copy</button>
+      </div>
+
+      <div class="timer">
+        <div class="clock-row">
+          <span id="clock">—:—</span>
+          <span class="left" id="left-note">payment window</span>
+        </div>
+        <div class="bar"><div class="fill" id="fill"></div></div>
+      </div>
+
+      <div id="dl-box" hidden>
+        <a class="btn wide" id="dl" target="_blank" rel="noopener" href="#">Download your file</a>
+        <p class="fine">Link minted live — stays valid ~300 s. <button class="chip" id="mint">fresh link</button></p>
+      </div>
+      <p class="state busy" id="hint">waiting for your transfer…</p>
     </div>
-    <button id="buy">POST /api/orders</button>
-    <pre id="order" class="hide"></pre>
   </div>
+</div>
 
-  <div class="card">
-    <h2>2 · Pay exactly the floating-cent amount</h2>
-    <p style="color:var(--dim);font-size:12px">
-      Send <b id="amount">—</b> USDT to <b id="deposit">—</b> within the window.
-      The unique cent-level amount identifies your order on-chain.
-    </p>
-    <label>Order id</label><input id="oid" />
-    <label>Session token (stored in localStorage automatically)</label>
-    <input id="tok" />
-    <div style="display:flex;gap:10px;flex-wrap:wrap">
-      <button id="check">GET /api/orders/{id}</button>
-      <button id="settle" class="dev">POST /api/dev/mock-settle (dev)</button>
-    </div>
-    <pre id="status" class="hide"></pre>
-  </div>
-
-  <div class="card">
-    <h2>3 · Delivery</h2>
-    <div id="dl" class="hide">
-      <span class="badge ok">SETTLED</span>
-      <p style="margin:10px 0"><a id="link" href="#" target="_blank" rel="noopener">Open your download</a>
-      <span style="color:var(--dim)"> (link expires in 300 seconds — refresh the status to mint a new one)</span></p>
-    </div>
-    <p id="nodl" style="color:var(--dim)">No delivery yet — orders surface a presigned R2 link (≤ 5 minutes) once SETTLED.</p>
-  </div>
-
-<script>
-"use strict";
-const $ = (id) => document.getElementById(id);
-const api = () => $("base").value.trim().replace(/\/$/, "");
-const show = (el, obj) => { el.classList.remove("hide"); el.textContent = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2); };
-
-async function call(method, path, body, headers) {
-  const res = await fetch(api() + path, {
-    method,
-    headers: Object.assign({ "content-type": "application/json" }, headers || {}),
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let json = null;
-  try { json = await res.json(); } catch (_) { /* empty body */ }
-  return { status: res.status, json };
-}
-
-$("ping").onclick = async () => { const r = await call("GET", "/health"); show($("health"), r); };
-
-$("buy").onclick = async () => {
-  const body = { slug: $("slug").value.trim() };
-  const email = $("email").value.trim();
-  if (email) body.email = email;
-  const r = await call("POST", "/api/orders", body);
-  show($("order"), r);
-  if (r.status === 200 && r.json) {
-    $("oid").value = r.json.order_id || "";
-    $("tok").value = r.json.session_token || "";
-    $("amount").textContent = r.json.expected_amount_usdt || "—";
-    $("deposit").textContent = r.json.deposit_address || "—";
-    try { localStorage.setItem("0x:order:" + r.json.order_id, r.json.session_token); } catch (_) {}
-  }
-};
-
-async function statusView(extra) {
-  const oid = $("oid").value.trim();
-  const tok = $("tok").value.trim();
-  if (!oid || !tok) { show($("status"), "order id and session token required"); return; }
-  const r = await call("GET", "/api/orders/" + encodeURIComponent(oid) + "?session=" + encodeURIComponent(tok));
-  const merged = extra ? Object.assign({}, r, { note: extra }) : r;
-  show($("status"), merged);
-  const settled = r.status === 200 && r.json && r.json.status === "SETTLED" && r.json.download_url;
-  $("dl").classList.toggle("hide", !settled);
-  $("nodl").classList.toggle("hide", !!settled);
-  if (settled) { const a = $("link"); a.href = r.json.download_url; }
-}
-
-$("check").onclick = () => statusView();
-$("settle").onclick = async () => {
-  const oid = $("oid").value.trim();
-  if (!oid) { show($("status"), "order id required"); return; }
-  const r = await call("POST", "/api/dev/mock-settle", { order_id: oid });
-  await statusView(r.json ? "mock-settle → HTTP " + r.status : "mock-settle failed");
-};
-
-// restore the most recent order from this browser
-try {
-  const keys = Object.keys(localStorage).filter((k) => k.startsWith("0x:order:"));
-  if (keys.length) {
-    $("oid").value = keys[keys.length - 1].slice(9);
-    $("tok").value = localStorage.getItem(keys[keys.length - 1]) || "";
-  }
-} catch (_) {}
-</script>
+<script src="/static/qr.js" defer></script>
+<script src="/static/app.js" defer></script>
 </body>
 </html>
