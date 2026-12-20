@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>0x — founder flight deck</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="hex">0x</span> founder flight deck</div>
+  <div id="session-note" class="net">locked</div>
+</header>
+
+<main>
+  <!-- key gate -->
+  <section id="gate" class="gate">
+    <h1><span class="hex">0x</span> deck · key gate</h1>
+    <p class="dim">The founder key never leaves this tab except inside the X-0X-Key header, and dies with the tab (sessionStorage).</p>
+    <div class="field">
+      <label for="key">0X_ADMIN_KEY</label>
+      <input id="key" type="password" autocomplete="off" placeholder="openssl rand -hex 32">
+    </div>
+    <button class="btn wide" id="unlock">Unlock deck</button>
+    <p class="err" id="gate-err" hidden></p>
+  </section>
+
+  <!-- deck -->
+  <section id="deck" class="deck" hidden>
+    <div class="kpis">
+      <div class="kpi"><div class="k">SETTLED REVENUE</div><div class="v money" id="k-rev">—</div><div class="s" id="k-rev-s">micro-USDT received</div></div>
+      <div class="kpi"><div class="k">SETTLED ORDERS</div><div class="v" id="k-settled">—</div><div class="s">money reached the store</div></div>
+      <div class="kpi"><div class="k">ACTIVE PIPELINE</div><div class="v" id="k-active">—</div><div class="s" id="k-active-s">pending + in-flight</div></div>
+      <div class="kpi"><div class="k">CATALOG</div><div class="v" id="k-products">—</div><div class="s">active products</div></div>
+    </div>
+
+    <div class="panel scanline">
+      <h2>Base scanner telemetry</h2>
+      <div class="kpis">
+        <div class="kpi"><div class="k">WORKER HEALTH</div><div class="v"><span class="health never" id="s-health">NEVER</span></div><div class="s" id="s-age">no heartbeat yet</div></div>
+        <div class="kpi"><div class="k">SCANNER CURSOR</div><div class="v" id="s-cursor">—</div><div class="s">last fully-scanned block</div></div>
+        <div class="kpi"><div class="k">CHAIN TIP</div><div class="v" id="s-tip">—</div><div class="s">last observed block</div></div>
+        <div class="kpi"><div class="k">BLOCK LAG</div><div class="v" id="s-lag">—</div><div class="s">tip − cursor</div></div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel">
+        <h2>Register product</h2>
+        <div class="field"><label for="p-title">Title</label><input id="p-title" placeholder="Steel Core Kit"></div>
+        <div class="field"><label for="p-slug">Slug</label><input id="p-slug" placeholder="steel-core-kit"></div>
+        <div class="field"><label for="p-price">Price (USDT, decimal)</label><input id="p-price" placeholder="10.00"></div>
+        <div class="field"><label for="p-key">R2 object key (uploaded via Cloudflare)</label><input id="p-key" placeholder="kits/steel-core.zip"></div>
+        <button class="btn wide" id="p-create">Create product</button>
+        <p class="err" id="p-err" hidden></p>
+        <div id="p-list"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Order stream — last 50</h2>
+        <div id="orders">
+          <table>
+            <thead><tr><th>order</th><th>status</th><th>expected</th><th>paid</th><th>tx</th><th>created</th></tr></thead>
+            <tbody id="order-rows"><tr><td colspan="6" class="dim">no orders yet</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>least-privilege: this deck holds read-only R2 GET powers</span>
+  <span>X-0X-Key · constant-time · sessionStorage lifetime</span>
+</footer>
+
+<script src="/static/admin.js" defer></script>
+</body>
+</html>
